@@ -234,7 +234,7 @@ def hitung_perbatasan(d: dict, df: pd.DataFrame, langsung: bool) -> dict:
 
 
 # =====================================================================
-# HALAMAN
+# HALAMAN 1 - BERANDA
 # =====================================================================
 def grafik_rasio(df: pd.DataFrame, rasio_prov: float) -> go.Figure:
     d = df.sort_values("Rasio Guru-Murid")
@@ -783,25 +783,25 @@ def main() -> None:
 
     perbatasan = hitung_perbatasan(data, df, langsung)
 
-if mode == MODE_UTAMA:
+    if mode == MODE_UTAMA:
         fitur_aktif = tuple(FITUR)
-elif mode == MODE_PEMBANDING:
+    elif mode == MODE_PEMBANDING:
         fitur_aktif = tuple(FITUR_PEMBANDING)
-else:
+    else:
         fitur_aktif = tuple(f for f in FITUR if f in terpilih)
 
-if halaman == "Beranda":
+    if halaman == "Beranda":
         halaman_beranda(data, df, deskripsi, perbatasan)
-elif halaman == "Hasil Pengelompokan":
+    elif halaman == "Hasil Pengelompokan":
         halaman_hasil(data, df, deskripsi, perbatasan)
-elif halaman == "Detail Wilayah":
+    elif halaman == "Detail Wilayah":
         halaman_detail(data, df, perbatasan)
-elif halaman == "Metode dan Evaluasi":
+    elif halaman == "Metode dan Evaluasi":
         halaman_metode(data, df, deskripsi, fitur_aktif)
-else:
+    else:
         halaman_unduh(data, df, deskripsi, perbatasan)
 
-html(
+    html(
         '<div class="footer">Sumber data: BPS Provinsi Jawa Barat, Jumlah Sekolah, Guru, dan Murid SMA di bawah Kementerian Pendidikan, Kebudayaan, Riset, dan Teknologi '
         "menurut Kabupaten/Kota, tahun ajaran 2023/2024 sampai 2025/2026. Metode: K-Means dengan kerangka CRISP-DM. "
         "Rifqi Surya Permana, Universitas Bhayangkara Jakarta Raya.</div>"
