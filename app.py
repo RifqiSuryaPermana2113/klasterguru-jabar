@@ -5,6 +5,9 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_samples
+from sklearn.preprocessing import MinMaxScaler
 
 # =====================================================================
 # KONFIGURASI
@@ -49,10 +52,12 @@ HALAMAN = [
     "Metode dan Evaluasi",
     "Unduh",
 ]
-PILIHAN_MODEL = {
-    "Model utama (4 variabel)": "utama",
-    "Model pembanding (2 variabel)": "pembanding",
-}
+FITUR = ["Rata-rata Sekolah", "Rata-rata Guru", "Rata-rata Murid", "Rasio Guru-Murid"]
+FITUR_PEMBANDING = ["Rata-rata Murid", "Rasio Guru-Murid"]
+MODE_UTAMA = "Model utama (4 variabel)"
+MODE_PEMBANDING = "Model pembanding (2 variabel)"
+MODE_SENDIRI = "Pilih variabel sendiri"
+DAFTAR_MODE = [MODE_UTAMA, MODE_PEMBANDING, MODE_SENDIRI]
 
 # =====================================================================
 # GAYA TAMPILAN
@@ -140,15 +145,31 @@ def tafsir_silhouette(s: float) -> str:
 # =====================================================================
 # DATA
 # =====================================================================
+def cari_berkas(nama: str):
+    """Mencari berkas data: di folder data/, lalu di folder app, lalu di folder induknya.
+    Nama seperti 'hasil_klaster_utama (1).csv' juga dikenali."""
+    akar = Path(__file__).parent
+    for lokasi in (DATA, akar, akar.parent):
+        if (lokasi / nama).exists():
+            return lokasi / nama
+    stem = Path(nama).stem
+    for lokasi in (akar, akar.parent):
+        if lokasi.exists():
+            for p in sorted(lokasi.rglob(f"{stem}*.csv")):
+                return p
+    return None
+
+
 @st.cache_data(show_spinner=False)
 def muat_semua():
-    hilang = [nama for nama in BERKAS.values() if not (DATA / nama).exists()]
+    lokasi = {kunci: cari_berkas(nama) for kunci, nama in BERKAS.items()}
+    hilang = [BERKAS[k] for k, p in lokasi.items() if p is None]
     if hilang:
         return None, hilang
 
     d = {}
-    for kunci, nama in BERKAS.items():
-        d[kunci] = pd.read_csv(DATA / nama, index_col=0) if kunci == "skala" else pd.read_csv(DATA / nama)
+    for kunci, path in lokasi.items():
+        d[kunci] = pd.read_csv(path, index_col=0) if kunci == "skala" else pd.read_csv(path)
 
     for kunci in ("utama", "pembanding"):
         d[kunci]["Kategori"] = d[kunci]["Kategori"].astype(str).str.strip()
@@ -179,6 +200,39 @@ def muat_semua():
     return d, []
 
 
+@st.cache_data(show_spinner=False)
+def kelompokkan(rata: pd.DataFrame, fitur: tuple, k: int = 3):
+    """K-Means dengan pengaturan yang sama seperti notebook (Tabel 3.4): Min-Max, init acak,
+    n_init = 10, max_iter = 300, random_state = 42. Kategori diturunkan dari rata-rata rasio tiap klaster."""
+    X = MinMaxScaler().fit_transform(rata[list(fitur)])
+    km = KMeans(n_clusters=k, init="random", n_init=10, max_iter=300, random_state=42).fit(X)
+    df = rata.copy()
+    df["Klaster"] = km.labels_
+    df["Silhouette"] = silhouette_samples(X, km.labels_)
+    urut = df.groupby("Klaster")["Rasio Guru-Murid"].mean().sort_values()
+    peta = {urut.index[0]: "Tinggi (Surplus)", urut.index[1]: "Sedang (Cukup)", urut.index[2]: "Rendah (Kekurangan)"}
+    df["Kategori"] = df["Klaster"].map(peta)
+    df["Label"] = df["Kategori"].map(LABEL)
+    return df, float(km.inertia_)
+
+
+def hitung_perbatasan(d: dict, df: pd.DataFrame, langsung: bool) -> dict:
+    """Wilayah perbatasan untuk tampilan aktif."""
+    if not langsung:
+        return d["perbatasan"]
+    hasil = {}
+    ref = d["utama"].set_index("Kabupaten/Kota")["Label"]
+    for _, r in df.iterrows():
+        alasan = []
+        if r["Label"] != ref.get(r["Kabupaten/Kota"]):
+            alasan.append("kategori berbeda dari model utama")
+        if r["Silhouette"] < 0:
+            alasan.append("nilai Silhouette negatif")
+        if alasan:
+            hasil[r["Kabupaten/Kota"]] = alasan
+    return hasil
+
+
 # =====================================================================
 # HALAMAN
 # =====================================================================
@@ -205,7 +259,7 @@ def grafik_rasio(df: pd.DataFrame, rasio_prov: float) -> go.Figure:
     return fig
 
 
-def halaman_beranda(d: dict, df: pd.DataFrame, nama_model: str) -> None:
+def halaman_beranda(d: dict, df: pd.DataFrame, nama_model: str, perbatasan: dict) -> None:
     rasio_prov = d["rasio_prov"]
     rt = d["rasio_tahun"]["Rasio"]
     rata = d["rata"]
@@ -306,8 +360,8 @@ def halaman_beranda(d: dict, df: pd.DataFrame, nama_model: str) -> None:
             f"Rata-rata setiap guru di {pilih} melayani {angka_id(r['Rasio Guru-Murid'], 1)} murid, "
             f"yaitu {angka_id(abs(selisih), 1)} {arah} daripada rata-rata provinsi."
         )
-    if pilih in d["perbatasan"]:
-        alasan = " dan ".join(d["perbatasan"][pilih])
+    if pilih in perbatasan:
+        alasan = " dan ".join(perbatasan[pilih])
         st.warning(
             f"{pilih} berada di perbatasan antarkelompok ({alasan}). "
             "Kategorinya sebaiknya dibaca sebagai perkiraan, bukan kepastian."
@@ -328,7 +382,7 @@ def halaman_beranda(d: dict, df: pd.DataFrame, nama_model: str) -> None:
     bagian("CATATAN PENTING", "Cara memakai hasil ini dengan benar")
     kor = rata[["Rata-rata Sekolah", "Rata-rata Guru", "Rata-rata Murid"]].corr()
     pasangan = [kor.iloc[0, 1], kor.iloc[0, 2], kor.iloc[1, 2]]
-    perb = ", ".join(sorted(d["perbatasan"].keys())) or "tidak ada"
+    perb = ", ".join(sorted(perbatasan.keys())) or "tidak ada"
     html(f"""
     <div class="catatan">
     <ul>
@@ -357,20 +411,35 @@ def keluar_presentasi() -> None:
 def main() -> None:
     data, hilang = muat_semua()
     if data is None:
-        st.error("Berkas data belum lengkap. Letakkan berkas berikut di folder `data/`:")
+        st.error("Berkas data belum lengkap. Berkas berikut tidak ditemukan:")
         st.code("\n".join(hilang))
+        akar = Path(__file__).parent
+        ada = sorted(str(p.relative_to(akar)) for p in akar.rglob("*") if p.is_file() and ".git" not in p.parts)
+        st.caption(f"Lokasi app.py: {akar}")
+        st.caption("Isi folder app.py saat ini:")
+        st.code("\n".join(ada) or "(kosong)")
         st.stop()
 
     with st.sidebar:
         st.markdown("### KlasterGuru Jabar")
         st.caption("Pemetaan kecukupan guru SMA di Jawa Barat")
-        pilihan = st.radio(
-            "Model yang ditampilkan",
-            list(PILIHAN_MODEL.keys()),
+        mode = st.radio(
+            "Variabel yang dipakai",
+            DAFTAR_MODE,
             key="model",
-            help="Model utama memakai 4 variabel sesuai rancangan penelitian. Model pembanding memakai 2 variabel (rata-rata murid dan rasio).",
+            help="Model utama memakai 4 variabel sesuai rancangan penelitian. Model pembanding memakai 2 variabel. "
+            "Pilihan ketiga memungkinkan Anda menentukan sendiri variabelnya.",
         )
+        terpilih = list(FITUR)
+        if mode == MODE_SENDIRI:
+            terpilih = st.multiselect(
+                "Pilih variabel (minimal 2)",
+                FITUR,
+                default=FITUR,
+                key="fitur_pilih",
+            )
         st.toggle("Mode presentasi", key="presentasi", help="Memperbesar huruf dan menyembunyikan panel samping.")
+        st.caption("Jumlah kelompok tetap 3 (kekurangan, cukup, surplus). Kategori selalu diberi label dari rata-rata rasio murid per guru tiap kelompok.")
         st.caption("Sumber data: BPS Provinsi Jawa Barat.")
 
     presentasi = st.session_state.get("presentasi", False)
@@ -385,11 +454,38 @@ def main() -> None:
         with atas[1]:
             st.button("Keluar mode presentasi", on_click=keluar_presentasi)
 
-    kunci_model = PILIHAN_MODEL[pilihan]
-    df = data[kunci_model]
+    # Menentukan hasil yang ditampilkan menurut pilihan di panel samping
+    langsung = False
+    sse = None
+    if mode == MODE_UTAMA:
+        df, deskripsi = data["utama"], MODE_UTAMA
+    elif mode == MODE_PEMBANDING:
+        df, deskripsi = data["pembanding"], MODE_PEMBANDING
+    else:
+        if len(terpilih) < 2:
+            st.warning("Pilih minimal dua variabel di panel kiri untuk menjalankan pengelompokan.")
+            st.stop()
+        if set(terpilih) == set(FITUR):
+            df, deskripsi = data["utama"], MODE_UTAMA + " (sama dengan pilihan Anda)"
+        elif set(terpilih) == set(FITUR_PEMBANDING):
+            df, deskripsi = data["pembanding"], MODE_PEMBANDING + " (sama dengan pilihan Anda)"
+        else:
+            urut_fitur = tuple(f for f in FITUR if f in terpilih)
+            df, sse = kelompokkan(data["rata"], urut_fitur)
+            deskripsi = "variabel pilihan Anda: " + ", ".join(urut_fitur)
+            langsung = True
+
+    with st.sidebar:
+        st.metric("Silhouette rata-rata", angka_id(df["Silhouette"].mean(), 3))
+        if langsung:
+            st.caption("Dihitung langsung dengan K-Means (k = 3, random_state = 42).")
+            if "Rasio Guru-Murid" not in terpilih:
+                st.warning("Rasio guru-murid tidak ikut dipilih. Kelompok hanya mencerminkan ukuran wilayah, sedangkan label tetap dari rasio.")
+
+    perbatasan = hitung_perbatasan(data, df, langsung)
 
     if halaman == "Beranda":
-        halaman_beranda(data, df, pilihan)
+        halaman_beranda(data, df, deskripsi, perbatasan)
     else:
         halaman_berikutnya(halaman)
 
