@@ -6,7 +6,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from sklearn.cluster import KMeans
-from sklearn.metrics import silhouette_samples
+from sklearn.metrics import silhouette_samples, silhouette_score
 from sklearn.preprocessing import MinMaxScaler
 
 # =====================================================================
@@ -396,9 +396,308 @@ def halaman_beranda(d: dict, df: pd.DataFrame, nama_model: str, perbatasan: dict
     """)
 
 
-def halaman_berikutnya(nama: str) -> None:
-    bagian("SEGERA HADIR", nama)
-    st.info("Halaman ini dibuat pada bagian berikutnya.")
+# =====================================================================
+# HALAMAN 2 - HASIL PENGELOMPOKAN
+# =====================================================================
+def halaman_hasil(d: dict, df: pd.DataFrame, nama_model: str, perbatasan: dict) -> None:
+    bagian(
+        "HASIL PENGELOMPOKAN",
+        "Daftar kabupaten/kota menurut kategori",
+        f"Tampilan saat ini: <b>{nama_model}</b>. Gunakan filter dan pencarian untuk melihat wilayah tertentu.",
+    )
+
+    for kol, kat in zip(st.columns(3), URUT):
+        sub = df[df["Label"] == kat]
+        with kol:
+            html(f"""
+            <div class="kartu" style="min-height:120px">
+            <span class="chip" style="background:{WARNA[kat]};color:{WARNA_TEKS[kat]};">{kat}</span>
+            <div style="margin-top:.6rem"><span class="kat-angka">{len(sub)}</span> <span class="kartu-isi">wilayah</span></div>
+            <div class="kartu-isi">Rata-rata rasio {angka_id(sub['Rasio Guru-Murid'].mean())} murid per guru</div>
+            </div>
+            """)
+
+    st.write("")
+    f1, f2 = st.columns([2, 1])
+    with f1:
+        pilih_kat = st.multiselect("Tampilkan kategori", URUT, default=URUT, key="filter_kat")
+    with f2:
+        cari = st.text_input("Cari kabupaten/kota", key="cari_wilayah")
+
+    tabel = df[df["Label"].isin(pilih_kat)].copy()
+    if cari:
+        tabel = tabel[tabel["Kabupaten/Kota"].str.contains(cari, case=False, na=False)]
+    tabel["Catatan"] = tabel["Kabupaten/Kota"].map(lambda x: "Perbatasan" if x in perbatasan else "")
+    tabel["Label"] = pd.Categorical(tabel["Label"], URUT, ordered=True)
+    tabel = tabel.sort_values(["Label", "Rasio Guru-Murid"], ascending=[True, False])
+    tampil = tabel[
+        ["Kabupaten/Kota", "Label", "Rasio Guru-Murid", "Rata-rata Sekolah",
+         "Rata-rata Guru", "Rata-rata Murid", "Silhouette", "Catatan"]
+    ].rename(columns={"Label": "Kategori"})
+
+    if tampil.empty:
+        st.info("Tidak ada wilayah yang cocok dengan filter.")
+    else:
+        st.dataframe(
+            tampil,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Rasio Guru-Murid": st.column_config.NumberColumn(format="%.2f"),
+                "Rata-rata Sekolah": st.column_config.NumberColumn(format="%d"),
+                "Rata-rata Guru": st.column_config.NumberColumn(format="%d"),
+                "Rata-rata Murid": st.column_config.NumberColumn(format="%d"),
+                "Silhouette": st.column_config.NumberColumn(format="%.3f"),
+            },
+        )
+        st.caption(f"{len(tampil)} wilayah ditampilkan. 'Perbatasan' berarti kategorinya paling mudah berubah (lihat Beranda).")
+
+    bagian("SEBARAN", "Posisi wilayah menurut dua variabel", "Pilih variabel untuk sumbu mendatar dan tegak.")
+    s1, s2 = st.columns(2)
+    with s1:
+        sumbu_x = st.selectbox("Sumbu mendatar", FITUR, index=2, key="sebar_x")
+    with s2:
+        sumbu_y = st.selectbox("Sumbu tegak", FITUR, index=3, key="sebar_y")
+
+    p = df.copy()
+    p["Posisi"] = p["Kabupaten/Kota"].map(lambda x: "Perbatasan" if x in perbatasan else "Bukan perbatasan")
+    fig = px.scatter(
+        p, x=sumbu_x, y=sumbu_y, color="Label", symbol="Posisi",
+        category_orders={"Label": URUT},
+        color_discrete_map=WARNA,
+        symbol_map={"Perbatasan": "diamond", "Bukan perbatasan": "circle"},
+        hover_name="Kabupaten/Kota",
+        hover_data={"Silhouette": ":.3f", "Label": False, "Posisi": False},
+        template="plotly_white",
+    )
+    fig.update_traces(marker=dict(size=12, line=dict(width=1, color="#ffffff")))
+    fig.update_layout(height=560, margin=dict(l=0, r=10, t=20, b=0),
+                      legend_title_text="", font=dict(family="Inter, sans-serif"))
+    st.plotly_chart(fig, width="stretch")
+    st.caption("Bentuk berlian menandai wilayah perbatasan. Arahkan kursor ke titik untuk melihat nama wilayah.")
+
+
+# =====================================================================
+# HALAMAN 3 - DETAIL WILAYAH
+# =====================================================================
+def halaman_detail(d: dict, df: pd.DataFrame, perbatasan: dict) -> None:
+    bagian("DETAIL WILAYAH", "Lihat satu wilayah lebih dekat",
+           "Bandingkan rasio wilayah dengan rata-rata kategorinya dan dengan provinsi, serta lihat perkembangannya tiga tahun ajaran.")
+    wilayah = sorted(df["Kabupaten/Kota"].tolist())
+    pilih = st.selectbox("Kabupaten/kota", wilayah, key="detail_wilayah")
+    r = df[df["Kabupaten/Kota"] == pilih].iloc[0]
+    kat = r["Label"]
+    rasio_prov = d["rasio_prov"]
+    rata_kat = df[df["Label"] == kat]["Rasio Guru-Murid"].mean()
+
+    kiri, kanan = st.columns([1, 2])
+    with kiri:
+        html(f"""
+        <div class="hasil-kotak">
+        <div class="kartu-isi">Kategori {pilih}</div>
+        <div style="margin:.6rem 0 .3rem 0"><span class="chip" style="background:{WARNA[kat]};color:{WARNA_TEKS[kat]};font-size:1.3rem;">{kat}</span></div>
+        <div class="kartu-isi">{PENJELASAN[kat]}</div>
+        </div>
+        """)
+    with kanan:
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Rasio wilayah ini", angka_id(r["Rasio Guru-Murid"]))
+        m2.metric(f"Rata-rata {kat}", angka_id(rata_kat))
+        m3.metric("Rata-rata provinsi", angka_id(rasio_prov))
+        m4, m5, m6 = st.columns(3)
+        m4.metric("Rata-rata sekolah", angka_id(r["Rata-rata Sekolah"], 0))
+        m5.metric("Rata-rata guru", angka_id(r["Rata-rata Guru"], 0))
+        m6.metric("Rata-rata murid", angka_id(r["Rata-rata Murid"], 0))
+
+    if pilih in perbatasan:
+        st.warning(f"{pilih} berada di perbatasan antarkelompok ({' dan '.join(perbatasan[pilih])}). "
+                   "Kategorinya sebaiknya dibaca sebagai perkiraan, bukan kepastian.")
+
+    # Perbandingan rasio
+    bagian("PERBANDINGAN", "Rasio murid per guru")
+    nama = [pilih, f"Rata-rata {kat}", "Rata-rata provinsi"]
+    nilai = [r["Rasio Guru-Murid"], rata_kat, rasio_prov]
+    fig = go.Figure(go.Bar(
+        x=nilai, y=nama, orientation="h",
+        marker_color=[WARNA[kat], "#9ecae1", "#bdbdbd"],
+        text=[angka_id(v) for v in nilai], textposition="outside",
+        hovertemplate="%{y}: %{x:.2f}<extra></extra>",
+    ))
+    fig.update_xaxes(range=[0, max(nilai) * 1.15], title="Murid per guru")
+    fig.update_yaxes(autorange="reversed")
+    fig.update_layout(template="plotly_white", height=300, margin=dict(l=0, r=10, t=10, b=0),
+                      font=dict(family="Inter, sans-serif"))
+    st.plotly_chart(fig, width="stretch")
+
+    # Tren tiga tahun ajaran
+    bagian("TREN", "Rasio tiga tahun ajaran")
+    w = d["long"][d["long"]["Kabupaten/Kota"] == pilih].sort_values("Tahun Ajaran").copy()
+    w["Rasio"] = w["Jumlah Murid"] / w["Jumlah Guru"]
+    tren = pd.DataFrame({
+        "Tahun Ajaran": list(w["Tahun Ajaran"]) + list(d["rasio_tahun"].index),
+        "Rasio": list(w["Rasio"]) + list(d["rasio_tahun"]["Rasio"]),
+        "Seri": [pilih] * len(w) + ["Provinsi"] * len(d["rasio_tahun"]),
+    })
+    fig2 = px.line(tren, x="Tahun Ajaran", y="Rasio", color="Seri", markers=True, template="plotly_white",
+                   color_discrete_map={pilih: WARNA[kat], "Provinsi": "#7f7f7f"})
+    fig2.update_traces(line=dict(width=3), marker=dict(size=10))
+    fig2.update_layout(height=380, margin=dict(l=0, r=10, t=10, b=0), legend_title_text="",
+                       font=dict(family="Inter, sans-serif"))
+    fig2.update_yaxes(title="Murid per guru")
+    st.plotly_chart(fig2, width="stretch")
+
+    tabel = w[["Tahun Ajaran", "Jumlah Sekolah", "Jumlah Guru", "Jumlah Murid", "Rasio"]]
+    st.dataframe(tabel, hide_index=True, width="stretch",
+                 column_config={"Rasio": st.column_config.NumberColumn(format="%.2f")})
+    st.caption("Rasio per tahun ajaran = jumlah murid dibagi jumlah guru pada tahun tersebut. Kategori sendiri memakai rata-rata tiga tahun ajaran.")
+
+
+# =====================================================================
+# HALAMAN 4 - METODE DAN EVALUASI
+# =====================================================================
+@st.cache_data(show_spinner=False)
+def evaluasi_k(rata: pd.DataFrame, fitur: tuple, k_maks: int = 10) -> pd.DataFrame:
+    """SSE (Elbow) dan Silhouette untuk k = 2 sampai k_maks, dengan pengaturan yang sama seperti notebook."""
+    X = MinMaxScaler().fit_transform(rata[list(fitur)])
+    baris = []
+    for k in range(2, k_maks + 1):
+        km = KMeans(n_clusters=k, init="random", n_init=10, max_iter=300, random_state=42).fit(X)
+        ukuran = sorted(np.bincount(km.labels_), reverse=True)
+        baris.append({
+            "k": k,
+            "SSE": km.inertia_,
+            "Silhouette": silhouette_score(X, km.labels_),
+            "Ukuran klaster": ", ".join(str(int(u)) for u in ukuran),
+            "Ada klaster 1 anggota": "Ya" if min(ukuran) == 1 else "Tidak",
+        })
+    return pd.DataFrame(baris)
+
+
+def halaman_metode(d: dict, df: pd.DataFrame, nama_model: str, fitur: tuple) -> None:
+    bagian("METODE DAN EVALUASI", "Seberapa dapat dipercaya hasil ini?",
+           "Halaman ini terbuka tentang kekuatan dan keterbatasan model, bukan hanya angka terbaiknya.")
+
+    t1, t2, t3, t4 = st.tabs(["Penentuan jumlah kelompok", "Kestabilan", "Uji tanpa outlier", "Keterbatasan"])
+
+    with t1:
+        st.write(f"Tampilan: **{nama_model}**. Variabel: {', '.join(fitur)}.")
+        ev = evaluasi_k(d["rata"], tuple(fitur))
+        c1, c2 = st.columns(2)
+        with c1:
+            fe = px.line(ev, x="k", y="SSE", markers=True, template="plotly_white", title="Metode Elbow (SSE)")
+            fe.add_vline(x=3, line_dash="dash", line_color="#cb181d", annotation_text="k = 3")
+            fe.update_traces(line=dict(color="#1f6fb2", width=3), marker=dict(size=9))
+            fe.update_layout(height=380, margin=dict(l=0, r=10, t=50, b=0), font=dict(family="Inter, sans-serif"))
+            st.plotly_chart(fe, width="stretch")
+        with c2:
+            fs = px.line(ev, x="k", y="Silhouette", markers=True, template="plotly_white", title="Silhouette Coefficient")
+            fs.add_vline(x=3, line_dash="dash", line_color="#cb181d", annotation_text="k = 3")
+            fs.add_hline(y=0.25, line_dash="dot", line_color="#7f7f7f", annotation_text="batas 0,25")
+            fs.update_traces(line=dict(color="#27a3a3", width=3), marker=dict(size=9))
+            fs.update_layout(height=380, margin=dict(l=0, r=10, t=50, b=0), font=dict(family="Inter, sans-serif"))
+            st.plotly_chart(fs, width="stretch")
+        st.dataframe(ev, hide_index=True, width="stretch",
+                     column_config={"SSE": st.column_config.NumberColumn(format="%.4f"),
+                                    "Silhouette": st.column_config.NumberColumn(format="%.4f")})
+        st.markdown(
+            "**Cara membaca:** k = 3 dipilih karena tekukan Elbow berada di sana, belum ada klaster beranggota satu wilayah, "
+            "dan sesuai dengan tiga kategori (kekurangan, cukup, surplus). Pada k = 2 nilai Silhouette lebih tinggi, "
+            "tetapi hanya menghasilkan dua kelompok. Tidak ada nilai Silhouette yang mencapai 0,51, sehingga struktur klaster "
+            "dilaporkan sebagai lemah (di atas 0,25), bukan kuat."
+        )
+        st.caption("Tabel dihitung langsung dengan pengaturan notebook (Min-Max, init random, n_init = 10, random_state = 42).")
+
+    with t2:
+        s = d["stabil"]
+        a = s[s["n_init"] == 10].iloc[0]
+        b = s[s["n_init"] == 1].iloc[0]
+        st.write("Uji dilakukan pada **model utama (4 variabel)** dengan 100 nilai random_state berbeda. "
+                 "Hasil acuan dibandingkan dengan hasil tiap percobaan.")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Wilayah sekategori (n_init = 10)", f"{angka_id(a['Wilayah satu kategori rata-rata (%)'], 1)}%")
+        m2.metric("ARI rata-rata (n_init = 10)", angka_id(a["ARI rata-rata"], 3))
+        m3.metric("Percobaan identik (n_init = 10)", f"{int(a['Percobaan identik dengan acuan (%)'])} dari 100")
+        n1, n2, n3 = st.columns(3)
+        n1.metric("Wilayah sekategori (n_init = 1)", f"{angka_id(b['Wilayah satu kategori rata-rata (%)'], 1)}%")
+        n2.metric("ARI rata-rata (n_init = 1)", angka_id(b["ARI rata-rata"], 3))
+        n3.metric("Nilai SSE berbeda (n_init = 1)", int(b["Jumlah nilai SSE berbeda"]))
+        st.dataframe(s, hide_index=True, width="stretch")
+        st.markdown(
+            "**Cara membaca:** dengan n_init = 10, hasil hampir selalu sama. Hanya ada dua solusi, dan perbedaannya terletak pada "
+            "satu wilayah (Bandung Barat) yang berada di perbatasan antara Kekurangan dan Surplus. "
+            "Dengan n_init = 1 hasil jauh kurang stabil. Karena itu pengaturan n_init = 10 dipakai."
+        )
+
+    with t3:
+        st.write("Tiga wilayah outlier (Bogor, Bekasi, Kota Bandung) dikeluarkan, lalu K-Means dijalankan ulang pada 24 wilayah sisanya.")
+        uji = pd.DataFrame({
+            "Model": ["Model utama (4 variabel)", "Model pembanding (2 variabel)"],
+            "Silhouette": [0.3478, 0.4177],
+            "ARI terhadap hasil awal": [0.528, 1.000],
+            "Wilayah sekategori": ["11 dari 24 (45,8%)", "24 dari 24 (100%)"],
+        })
+        st.dataframe(uji, hide_index=True, width="stretch",
+                     column_config={"Silhouette": st.column_config.NumberColumn(format="%.4f"),
+                                    "ARI terhadap hasil awal": st.column_config.NumberColumn(format="%.3f")})
+        st.markdown(
+            "**Cara membaca:** model 4 variabel **tidak stabil** terhadap pengeluaran outlier (kurang dari separuh wilayah tetap sekategori, "
+            "ukuran klaster berubah menjadi 4, 10, 10). Model 2 variabel **stabil** (seluruh wilayah tetap sekategori). "
+            "Ini mendukung penyediaan model 2 variabel sebagai pembanding."
+        )
+
+    with t4:
+        kor = d["rata"][["Rata-rata Sekolah", "Rata-rata Guru", "Rata-rata Murid"]].corr()
+        pas = [kor.iloc[0, 1], kor.iloc[0, 2], kor.iloc[1, 2]]
+        html(f"""
+        <div class="catatan">
+        <ul>
+        <li><b>Struktur klaster lemah:</b> Silhouette rata-rata model utama 0,375, di atas 0,25 tetapi di bawah 0,51. Batas antarkelompok tidak tegas.</li>
+        <li><b>Label berasal dari rata-rata rasio:</b> kategori Kekurangan, Cukup, dan Surplus ditentukan dari urutan rata-rata rasio tiap klaster, sehingga urutannya otomatis benar. Itu bukan bukti bahwa kelompok terpisah dengan jelas.</li>
+        <li><b>Kelompok Cukup beragam:</b> berisi wilayah besar dengan rasio 16,70 sampai 21,25, sehingga sebagian anggotanya rasionya lebih tinggi atau lebih rendah daripada anggota kelompok lain.</li>
+        <li><b>Dipengaruhi ukuran wilayah:</b> jumlah sekolah, guru, dan murid berkorelasi sangat tinggi (r = {angka_id(min(pas), 3)} sampai {angka_id(max(pas), 3)}), sedangkan rasio hanya berkorelasi 0,19 sampai 0,30 dengan ketiganya.</li>
+        <li><b>Sensitif terhadap outlier:</b> model 4 variabel berubah banyak saat Bogor, Bekasi, dan Kota Bandung dikeluarkan.</li>
+        <li><b>Data kuantitatif:</b> tidak membedakan status kepegawaian, kualifikasi, atau mata pelajaran guru, dan dirata-ratakan tiga tahun ajaran.</li>
+        <li><b>Bahan pertimbangan:</b> hasil ini bukan standar resmi kebutuhan guru dan bukan keputusan otomatis.</li>
+        </ul>
+        </div>
+        """)
+
+
+# =====================================================================
+# HALAMAN 5 - UNDUH
+# =====================================================================
+def halaman_unduh(d: dict, df: pd.DataFrame, nama_model: str, perbatasan: dict) -> None:
+    bagian("UNDUH", "Unduh data dan hasil", f"Hasil pengelompokan mengikuti tampilan saat ini: <b>{nama_model}</b>.")
+
+    def csv(x: pd.DataFrame) -> bytes:
+        return x.to_csv(index=False).encode("utf-8-sig")
+
+    hasil = df[["Kabupaten/Kota", "Rata-rata Sekolah", "Rata-rata Guru", "Rata-rata Murid",
+                "Rasio Guru-Murid", "Label", "Silhouette"]].rename(columns={"Label": "Kategori"}).copy()
+    hasil["Wilayah perbatasan"] = hasil["Kabupaten/Kota"].map(lambda x: "Ya" if x in perbatasan else "Tidak")
+    hasil = hasil.sort_values(["Kategori", "Rasio Guru-Murid"], ascending=[True, False])
+
+    item = [
+        ("Hasil pengelompokan (tampilan saat ini)", "Kategori, rasio, Silhouette, dan penanda wilayah perbatasan.",
+         hasil, "hasil_pengelompokan.csv"),
+        ("Data rata-rata 27 wilayah", "Rata-rata sekolah, guru, murid, dan rasio tiga tahun ajaran.",
+         d["rata"], "data_rata_rata_27wilayah.csv"),
+        ("Data gabungan 81 baris", "Data per kabupaten/kota per tahun ajaran dari BPS.",
+         d["long"], "data_gabungan_81baris.csv"),
+        ("Hasil uji kestabilan", "Perbandingan n_init = 10 dan n_init = 1 (100 percobaan).",
+         d["stabil"], "hasil_uji_kestabilan.csv"),
+    ]
+    for kol, (judul, isi, data_x, nama_file) in zip(st.columns(2), item[:2]):
+        with kol:
+            html(f'<div class="kartu" style="min-height:120px"><div class="kartu-judul">{judul}</div><div class="kartu-isi">{isi}</div></div>')
+            st.download_button("Unduh CSV", csv(data_x), file_name=nama_file, mime="text/csv", key=f"unduh_{nama_file}")
+    st.write("")
+    for kol, (judul, isi, data_x, nama_file) in zip(st.columns(2), item[2:]):
+        with kol:
+            html(f'<div class="kartu" style="min-height:120px"><div class="kartu-judul">{judul}</div><div class="kartu-isi">{isi}</div></div>')
+            st.download_button("Unduh CSV", csv(data_x), file_name=nama_file, mime="text/csv", key=f"unduh_{nama_file}")
+
+    st.caption("Sumber data: BPS Provinsi Jawa Barat. Mohon sebutkan sumber bila data atau hasil ini dipakai kembali.")
 
 
 # =====================================================================
@@ -484,12 +783,25 @@ def main() -> None:
 
     perbatasan = hitung_perbatasan(data, df, langsung)
 
-    if halaman == "Beranda":
-        halaman_beranda(data, df, deskripsi, perbatasan)
-    else:
-        halaman_berikutnya(halaman)
+if mode == MODE_UTAMA:
+        fitur_aktif = tuple(FITUR)
+elif mode == MODE_PEMBANDING:
+        fitur_aktif = tuple(FITUR_PEMBANDING)
+else:
+        fitur_aktif = tuple(f for f in FITUR if f in terpilih)
 
-    html(
+if halaman == "Beranda":
+        halaman_beranda(data, df, deskripsi, perbatasan)
+elif halaman == "Hasil Pengelompokan":
+        halaman_hasil(data, df, deskripsi, perbatasan)
+elif halaman == "Detail Wilayah":
+        halaman_detail(data, df, perbatasan)
+elif halaman == "Metode dan Evaluasi":
+        halaman_metode(data, df, deskripsi, fitur_aktif)
+else:
+        halaman_unduh(data, df, deskripsi, perbatasan)
+
+html(
         '<div class="footer">Sumber data: BPS Provinsi Jawa Barat, Jumlah Sekolah, Guru, dan Murid SMA di bawah Kementerian Pendidikan, Kebudayaan, Riset, dan Teknologi '
         "menurut Kabupaten/Kota, tahun ajaran 2023/2024 sampai 2025/2026. Metode: K-Means dengan kerangka CRISP-DM. "
         "Rifqi Surya Permana, Universitas Bhayangkara Jakarta Raya.</div>"
